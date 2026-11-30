@@ -250,4 +250,15 @@ def chirpmain():
         except Exception as e:
             LOG.exception('Failed to run linux desktop installer: %s', e)
 
+    if sys.platform == 'win32':
+        # Keep tooltips up as long as Windows allows (the default is ~5s).
+        # wx shares one native tooltip control across all windows, but it
+        # is only created when the first tooltip is attached, and
+        # SetAutoPop() before that is silently lost. So attach and remove a
+        # throwaway tooltip first. 32767ms is the maximum: the delay is a
+        # signed 16-bit value and anything larger reverts to the default.
+        mainwindow.SetToolTip(' ')
+        mainwindow.UnsetToolTip()
+        wx.ToolTip.SetAutoPop(32767)
+
     app.MainLoop()
