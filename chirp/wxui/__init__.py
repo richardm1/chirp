@@ -82,6 +82,81 @@ def maybe_install_desktop(args, parent):
             f.name, exec_path, icon_path))
 
 
+def apply_appearance(app, requested=None):
+    """Request a light/dark/system UI appearance (experimental).
+
+    wxWidgets 3.3 added wxApp::SetAppearance(). On Windows this turns on
+    wx's (officially "experimental") dark mode, which themes frames, title
+    bars, menus, most native controls and the generic controls like
+    wx.grid. On macOS/GTK the toolkit already follows the system theme,
+    so this mostly matters for Windows.
+
+    The choice comes from (highest priority first):
+      1. the --appearance command line flag
+      2. prefs.appearance in chirp.config (system|light|dark)
+      3. nothing: leave wx at its default (light on Windows)
+    """
+    # wx is imported lazily in chirpmain() (after GDK backend setup), so do
+    # the same here rather than at module level.
+    import wx
+
+    source = 'command line'
+    if requested is None and CONF.is_defined('appearance', 'prefs'):
+        requested = CONF.get('appearance', 'prefs')
+        source = 'config prefs.appearance'
+    if not requested:
+        LOG.debug('No UI appearance requested; using toolkit default')
+        return
+
+    requested = requested.strip().lower()
+    LOG.info('UI appearance %r requested via %s (wx %s)',
+             requested, source, wx.version())
+
+    # wxPython < 4.3 (wxWidgets < 3.3) simply doesn't have this API
+    if not hasattr(app, 'SetAppearance'):
+        LOG.warning('This wxPython (%s) has no App.SetAppearance(); '
+                    'appearance %r ignored. Needs wxPython 4.3+',
+                    wx.version(), requested)
+        return
+
+    choices = {
+        'system': wx.App.Appearance.System,
+        'light': wx.App.Appearance.Light,
+        'dark': wx.App.Appearance.Dark,
+    }
+    if requested not in choices:
+        LOG.warning('Unknown appearance %r; expected one of %s',
+                    requested, ', '.join(choices))
+        return
+
+    try:
+        result = app.SetAppearance(choices[requested])
+    except Exception as e:
+        LOG.exception('SetAppearance(%s) failed: %s', requested, e)
+        return
+    # Result is Ok, Failure (not supported on this platform) or
+    # CannotChange (windows already exist)
+    result_names = {
+        int(wx.App.AppearanceResult.Ok): 'Ok',
+        int(wx.App.AppearanceResult.Failure): 'Failure',
+        int(wx.App.AppearanceResult.CannotChange): 'CannotChange',
+    }
+    LOG.info('SetAppearance(%s) -> %s', requested,
+             result_names.get(int(result), result))
+
+    # Log what wx now believes, which is also what memedit uses to pick
+    # its read-only cell colour.
+    try:
+        appearance = wx.SystemSettings.GetAppearance()
+        LOG.info('wx appearance now: name=%r IsDark=%s IsSystemDark=%s '
+                 'IsUsingDarkBackground=%s',
+                 appearance.GetName(), appearance.IsDark(),
+                 appearance.IsSystemDark(),
+                 appearance.IsUsingDarkBackground())
+    except Exception as e:
+        LOG.debug('Unable to query wx appearance: %s', e)
+
+
 def chirpmain():
     global CONF
 
@@ -122,6 +197,11 @@ def chirpmain():
                              default=None,
                              help=('Install a desktop icon (even if it was '
                                    'previously refused)'))
+    parser.add_argument('--appearance', default=None,
+                        choices=['system', 'light', 'dark'],
+                        help=('Experimental: request a light or dark UI '
+                              '(needs wxPython built on wxWidgets 3.3+). '
+                              'Overrides prefs.appearance in chirp.config'))
     logger.add_arguments(parser)
     args = parser.parse_args()
     logger.handle_options(args)
@@ -148,6 +228,9 @@ def chirpmain():
     # about duplicate "Windows bitmap file" handlers
     import wx.richtext
     app = wx.App()
+    # Must happen before any top-level window is created, otherwise wx
+    # reports CannotChange and the existing windows stay light.
+    apply_appearance(app, args.appearance)
     if args.force_language:
         force_lang = wx.Locale.FindLanguageInfo(args.force_language)
         if force_lang is None:
